@@ -140,7 +140,7 @@ includedir={path}/include
 
 Name: PDFium
 Description: PDFium
-Version: 8165
+Version: 8193
 Requires:
 
 Libs: -L${libdir} -lpdfium
