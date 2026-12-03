@@ -29,7 +29,7 @@ jobs:
       - name: Set up libturbojpeg library (Linux)
         if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt install libturbojpeg libturbojpeg-dev
+          sudo apt install libturbojpeg0 libturbojpeg0-dev
 
       - name: Set up jpeg-turbo library (MacOS)
         if: matrix.os == 'macos-latest'
