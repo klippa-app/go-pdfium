@@ -13,8 +13,8 @@ require (
 	github.com/onsi/gomega v1.44.0
 	github.com/samyfodil/wazy v0.8.2
 	github.com/tetratelabs/wazero v1.12.0
-	github.com/wago-org/wago v0.1.0-beta.15
-	github.com/wago-org/wasi v0.3.1
+	github.com/wago-org/wago v0.1.0-beta.16
+	github.com/wago-org/wasi v0.3.2
 	golang.org/x/text v0.44.0
 )
 
