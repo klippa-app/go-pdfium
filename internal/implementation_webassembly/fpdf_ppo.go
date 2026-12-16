@@ -170,7 +170,7 @@ func (p *PdfiumImplementation) FPDF_NewXObjectFromPage(request *requests.FPDF_Ne
 		return nil, err
 	}
 
-	res, err := p.call("FPDF_NewXObjectFromPage", *sourceDocHandle.handle, *destinationDocHandle.handle, *(*uint64)(unsafe.Pointer(&request.SourcePageIndex)))
+	res, err := p.call("FPDF_NewXObjectFromPage", *destinationDocHandle.handle, *sourceDocHandle.handle, *(*uint64)(unsafe.Pointer(&request.SourcePageIndex)))
 	if err != nil {
 		return nil, err
 	}

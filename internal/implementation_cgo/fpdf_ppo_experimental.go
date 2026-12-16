@@ -92,7 +92,7 @@ func (p *PdfiumImplementation) FPDF_NewXObjectFromPage(request *requests.FPDF_Ne
 		return nil, err
 	}
 
-	xObject := C.FPDF_NewXObjectFromPage(sourceDocHandle.handle, destinationDocHandle.handle, C.int(request.SourcePageIndex))
+	xObject := C.FPDF_NewXObjectFromPage(destinationDocHandle.handle, sourceDocHandle.handle, C.int(request.SourcePageIndex))
 	if xObject == nil {
 		return nil, errors.New("creation of xobject failed")
 	}
