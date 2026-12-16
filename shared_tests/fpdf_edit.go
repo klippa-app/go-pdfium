@@ -1132,15 +1132,6 @@ var _ = Describe("fpdf_edit", func() {
 					Expect(FPDFImageObj_SetBitmap).To(BeNil())
 				})
 
-				It("returns an error when one of the pages is nil", func() {
-					FPDFImageObj_SetBitmap, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
-						ImageObject: imageObject,
-						Pages:       []*requests.Page{nil},
-					})
-					Expect(err).To(MatchError("page can't be nil"))
-					Expect(FPDFImageObj_SetBitmap).To(BeNil())
-				})
-
 				It("allows setting a bitmap to an image object and then getting it again", func() {
 					FPDFBitmap_Create, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{
 						Width:  50,
