@@ -526,14 +526,23 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFile(request *requests.FPDFI
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle uint64
+	var pagesPointer uint64
 	if request.Page != nil {
 		loadedPage, err := p.loadPage(*request.Page)
 		if err != nil {
 			return nil, err
 		}
 
-		pageHandle = *loadedPage.handle
+		// PDFium expects a pointer to an array of pages, not the page itself.
+		pagesPointer, err = p.Malloc(p.CSizePointer())
+		if err != nil {
+			return nil, err
+		}
+		defer p.Free(pagesPointer)
+
+		if !p.Module.Memory().WriteUint32Le(uint32(pagesPointer), uint32(*loadedPage.handle)) {
+			return nil, errors.New("could not write page handle to memory")
+		}
 	}
 
 	pageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
@@ -567,7 +576,7 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFile(request *requests.FPDFI
 		return nil, err
 	}
 
-	res, err := p.call("FPDFImageObj_LoadJpegFile", pageHandle, *(*uint64)(unsafe.Pointer(&request.Count)), *pageObjectHandle.handle, *fileAccessPointer)
+	res, err := p.call("FPDFImageObj_LoadJpegFile", pagesPointer, *(*uint64)(unsafe.Pointer(&request.Count)), *pageObjectHandle.handle, *fileAccessPointer)
 	if err != nil {
 		return nil, err
 	}
@@ -592,14 +601,23 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFileInline(request *requests
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle uint64
+	var pagesPointer uint64
 	if request.Page != nil {
 		loadedPage, err := p.loadPage(*request.Page)
 		if err != nil {
 			return nil, err
 		}
 
-		pageHandle = *loadedPage.handle
+		// PDFium expects a pointer to an array of pages, not the page itself.
+		pagesPointer, err = p.Malloc(p.CSizePointer())
+		if err != nil {
+			return nil, err
+		}
+		defer p.Free(pagesPointer)
+
+		if !p.Module.Memory().WriteUint32Le(uint32(pagesPointer), uint32(*loadedPage.handle)) {
+			return nil, errors.New("could not write page handle to memory")
+		}
 	}
 
 	pageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
@@ -633,7 +651,7 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFileInline(request *requests
 		return nil, err
 	}
 
-	res, err := p.call("FPDFImageObj_LoadJpegFileInline", pageHandle, *(*uint64)(unsafe.Pointer(&request.Count)), *pageObjectHandle.handle, *fileAccessPointer)
+	res, err := p.call("FPDFImageObj_LoadJpegFileInline", pagesPointer, *(*uint64)(unsafe.Pointer(&request.Count)), *pageObjectHandle.handle, *fileAccessPointer)
 	if err != nil {
 		return nil, err
 	}
@@ -681,14 +699,23 @@ func (p *PdfiumImplementation) FPDFImageObj_SetBitmap(request *requests.FPDFImag
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle uint64
+	var pagesPointer uint64
 	if request.Page != nil {
 		loadedPage, err := p.loadPage(*request.Page)
 		if err != nil {
 			return nil, err
 		}
 
-		pageHandle = *loadedPage.handle
+		// PDFium expects a pointer to an array of pages, not the page itself.
+		pagesPointer, err = p.Malloc(p.CSizePointer())
+		if err != nil {
+			return nil, err
+		}
+		defer p.Free(pagesPointer)
+
+		if !p.Module.Memory().WriteUint32Le(uint32(pagesPointer), uint32(*loadedPage.handle)) {
+			return nil, errors.New("could not write page handle to memory")
+		}
 	}
 
 	imageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
@@ -701,7 +728,7 @@ func (p *PdfiumImplementation) FPDFImageObj_SetBitmap(request *requests.FPDFImag
 		return nil, err
 	}
 
-	res, err := p.call("FPDFImageObj_SetBitmap", pageHandle, *(*uint64)(unsafe.Pointer(&request.Count)), *imageObjectHandle.handle, *bitmapHandle.handle)
+	res, err := p.call("FPDFImageObj_SetBitmap", pagesPointer, *(*uint64)(unsafe.Pointer(&request.Count)), *imageObjectHandle.handle, *bitmapHandle.handle)
 	if err != nil {
 		return nil, err
 	}

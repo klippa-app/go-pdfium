@@ -976,6 +976,7 @@ var _ = Describe("fpdf_edit", func() {
 								Index:    0,
 							},
 						},
+						Count:  1,
 						Bitmap: FPDFBitmap_Create.Bitmap,
 					})
 					Expect(err).To(BeNil())
