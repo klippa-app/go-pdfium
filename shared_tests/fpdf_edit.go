@@ -751,6 +751,16 @@ var _ = Describe("fpdf_edit", func() {
 						Expect(res).To(Not(BeNil()))
 					})
 
+					It("ignores Count when no pages are given", func() {
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Count:       3,
+						})
+						Expect(err).To(BeNil())
+						Expect(res).To(Not(BeNil()))
+					})
+
 					It("returns an error when both Page and Pages are given", func() {
 						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
 						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
@@ -883,6 +893,16 @@ var _ = Describe("fpdf_edit", func() {
 							ImageObject: imageObject,
 							FileData:    fileData,
 							Pages:       []*requests.Page{page, page},
+						})
+						Expect(err).To(BeNil())
+						Expect(res).To(Not(BeNil()))
+					})
+
+					It("ignores Count when no pages are given", func() {
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFileInline(&requests.FPDFImageObj_LoadJpegFileInline{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Count:       3,
 						})
 						Expect(err).To(BeNil())
 						Expect(res).To(Not(BeNil()))
