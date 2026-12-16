@@ -3,6 +3,7 @@ package responses
 import (
 	"bytes"
 	"encoding/gob"
+	"errors"
 	"image"
 )
 
@@ -117,8 +118,9 @@ func (r *RenderPages) GobDecode(data []byte) error {
 }
 
 type RenderPageInPixels struct {
-	Result      RenderPage
-	CleanupFunc func() // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	Result               RenderPage
+	CleanupFunc          func()       // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	CleanupWithErrorFunc func() error // Checked cleanup, available in WebAssembly mode.
 }
 
 // Cleanup should be called when using the WebAssembly runtime and when you're
@@ -126,12 +128,25 @@ type RenderPageInPixels struct {
 func (r *RenderPageInPixels) Cleanup() {
 	if r.CleanupFunc != nil {
 		r.CleanupFunc()
+	} else if r.CleanupWithErrorFunc != nil {
+		// The legacy entry point cannot report cleanup errors.
+		_ = r.CleanupWithErrorFunc()
 	}
 }
 
+// CleanupWithError releases the image resources and reports a cleanup failure.
+// It returns errors.ErrUnsupported when checked cleanup is unavailable.
+func (r *RenderPageInPixels) CleanupWithError() error {
+	if r.CleanupWithErrorFunc == nil {
+		return errors.ErrUnsupported
+	}
+	return r.CleanupWithErrorFunc()
+}
+
 type RenderPagesInPixels struct {
-	Result      RenderPages
-	CleanupFunc func() // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	Result               RenderPages
+	CleanupFunc          func()       // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	CleanupWithErrorFunc func() error // Checked cleanup, available in WebAssembly mode.
 }
 
 // Cleanup should be called when using the WebAssembly runtime and when you're
@@ -139,12 +154,25 @@ type RenderPagesInPixels struct {
 func (r *RenderPagesInPixels) Cleanup() {
 	if r.CleanupFunc != nil {
 		r.CleanupFunc()
+	} else if r.CleanupWithErrorFunc != nil {
+		// The legacy entry point cannot report cleanup errors.
+		_ = r.CleanupWithErrorFunc()
 	}
 }
 
+// CleanupWithError releases the image resources and reports a cleanup failure.
+// It returns errors.ErrUnsupported when checked cleanup is unavailable.
+func (r *RenderPagesInPixels) CleanupWithError() error {
+	if r.CleanupWithErrorFunc == nil {
+		return errors.ErrUnsupported
+	}
+	return r.CleanupWithErrorFunc()
+}
+
 type RenderPageInDPI struct {
-	Result      RenderPage
-	CleanupFunc func() // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	Result               RenderPage
+	CleanupFunc          func()       // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	CleanupWithErrorFunc func() error // Checked cleanup, available in WebAssembly mode.
 }
 
 // Cleanup should be called when using the WebAssembly runtime and when you're
@@ -152,12 +180,25 @@ type RenderPageInDPI struct {
 func (r *RenderPageInDPI) Cleanup() {
 	if r.CleanupFunc != nil {
 		r.CleanupFunc()
+	} else if r.CleanupWithErrorFunc != nil {
+		// The legacy entry point cannot report cleanup errors.
+		_ = r.CleanupWithErrorFunc()
 	}
 }
 
+// CleanupWithError releases the image resources and reports a cleanup failure.
+// It returns errors.ErrUnsupported when checked cleanup is unavailable.
+func (r *RenderPageInDPI) CleanupWithError() error {
+	if r.CleanupWithErrorFunc == nil {
+		return errors.ErrUnsupported
+	}
+	return r.CleanupWithErrorFunc()
+}
+
 type RenderPagesInDPI struct {
-	Result      RenderPages
-	CleanupFunc func() // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	Result               RenderPages
+	CleanupFunc          func()       // In WebAssembly you MUST call Cleanup() when you are done with the image object to release resources.
+	CleanupWithErrorFunc func() error // Checked cleanup, available in WebAssembly mode.
 }
 
 // Cleanup should be called when using the WebAssembly runtime and when you're
@@ -165,7 +206,19 @@ type RenderPagesInDPI struct {
 func (r *RenderPagesInDPI) Cleanup() {
 	if r.CleanupFunc != nil {
 		r.CleanupFunc()
+	} else if r.CleanupWithErrorFunc != nil {
+		// The legacy entry point cannot report cleanup errors.
+		_ = r.CleanupWithErrorFunc()
 	}
+}
+
+// CleanupWithError releases the image resources and reports a cleanup failure.
+// It returns errors.ErrUnsupported when checked cleanup is unavailable.
+func (r *RenderPagesInDPI) CleanupWithError() error {
+	if r.CleanupWithErrorFunc == nil {
+		return errors.ErrUnsupported
+	}
+	return r.CleanupWithErrorFunc()
 }
 
 type RenderToFile struct {

@@ -3,6 +3,7 @@ package responses
 import (
 	"bytes"
 	"encoding/gob"
+	"errors"
 	"image"
 	"testing"
 
@@ -107,3 +108,36 @@ var _ = Describe("RenderPages gob round trip", func() {
 		Expect(out.Pages[0].Page).To(Equal(1), "Pages should survive the round trip")
 	})
 })
+
+// Checked cleanup is a consumer API shared by all four render responses.
+func TestRenderCleanup(t *testing.T) {
+	cause := errors.New("bitmap destroy failed")
+	cleanup := func() error { return cause }
+	for _, response := range []interface {
+		Cleanup()
+		CleanupWithError() error
+	}{
+		&RenderPageInPixels{CleanupWithErrorFunc: cleanup},
+		&RenderPagesInPixels{CleanupWithErrorFunc: cleanup},
+		&RenderPageInDPI{CleanupWithErrorFunc: cleanup},
+		&RenderPagesInDPI{CleanupWithErrorFunc: cleanup},
+	} {
+		if err := response.CleanupWithError(); !errors.Is(err, cause) {
+			t.Errorf("CleanupWithError() = %v, want cause %v", err, cause)
+		}
+		response.Cleanup()
+	}
+	for _, response := range []interface{ CleanupWithError() error }{
+		&RenderPageInPixels{}, &RenderPagesInPixels{}, &RenderPageInDPI{}, &RenderPagesInDPI{},
+	} {
+		if err := response.CleanupWithError(); !errors.Is(err, errors.ErrUnsupported) {
+			t.Errorf("unavailable CleanupWithError() = %v, want ErrUnsupported", err)
+		}
+	}
+	legacyCalls := 0
+	legacy := RenderPageInDPI{CleanupFunc: func() { legacyCalls++ }}
+	legacy.Cleanup()
+	if legacyCalls != 1 {
+		t.Errorf("legacy cleanup calls = %d, want 1", legacyCalls)
+	}
+}

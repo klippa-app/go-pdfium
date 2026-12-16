@@ -13,6 +13,12 @@ import (
 // loadPage changes the active page if it's different from what's currently
 // open and closes the page that's currently open if any is open.
 func (p *PdfiumImplementation) loadPage(page requests.Page) (*PageHandle, error) {
+	if p.pendingCleanupErr != nil {
+		return nil, p.pendingCleanupErr
+	}
+	if p.closed {
+		return nil, errors.New("pdfium instance is closed")
+	}
 	if page.ByReference == nil && page.ByIndex == nil {
 		return nil, errors.New("either page reference or index should be given")
 	}
@@ -34,13 +40,16 @@ func (p *PdfiumImplementation) loadPage(page requests.Page) (*PageHandle, error)
 	}
 
 	if documentHandle.currentPage != nil {
-		documentHandle.currentPage.Close(p)
+		closeErr := documentHandle.currentPage.Close(p)
 
 		// Cleanup refs.
 		delete(documentHandle.pageRefs, documentHandle.currentPage.nativeRef)
 		delete(p.pageRefs, documentHandle.currentPage.nativeRef)
 
 		documentHandle.currentPage = nil
+		if closeErr != nil {
+			return nil, closeErr
+		}
 	}
 
 	pageObject, err := p.call("FPDF_LoadPage", *documentHandle.handle, uint64(page.ByIndex.Index))

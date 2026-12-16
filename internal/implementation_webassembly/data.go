@@ -36,20 +36,22 @@ var FileReaders = struct {
 // releaseFileReader frees the file reader registered under ref. PDFium reads
 // through the FPDF_FILEACCESS struct, and the identifier it points at, for as
 // long as it has anything built on top of them, so this may only be called
-// once that is gone. Call it with the lock held.
-func (p *PdfiumImplementation) releaseFileReader(ref uint32) {
+// once that is gone. It consumes the registration even if a release fails.
+// Call it with the lock held.
+func (p *PdfiumImplementation) releaseFileReader(ref uint32) error {
 	fileReader, ok := p.fileReaders[ref]
 	if !ok {
-		return
+		return nil
 	}
 
+	var err error
 	if fileReader.FileAccess != nil {
-		p.Free(*fileReader.FileAccess)
+		err = errors.Join(err, p.Free(*fileReader.FileAccess))
 		fileReader.FileAccess = nil
 	}
 
 	if fileReader.ParamPointer != nil {
-		p.Free(*fileReader.ParamPointer)
+		err = errors.Join(err, p.Free(*fileReader.ParamPointer))
 		fileReader.ParamPointer = nil
 	}
 
@@ -58,6 +60,7 @@ func (p *PdfiumImplementation) releaseFileReader(ref uint32) {
 	FileReaders.Mutex.Lock()
 	delete(FileReaders.Refs, ref)
 	FileReaders.Mutex.Unlock()
+	return err
 }
 
 func (p *PdfiumImplementation) CreateFileAccessReader(fileSize int64, reader io.ReadSeeker) (*uint64, *uint32, error) {
@@ -71,14 +74,19 @@ func (p *PdfiumImplementation) CreateFileAccessReader(fileSize int64, reader io.
 		return nil, nil, err
 	}
 
-	p.Module.Memory().WriteUint32Le(uint32(paramPointer), fileReaderIndex)
+	if !p.Module.Memory().WriteUint32Le(uint32(paramPointer), fileReaderIndex) {
+		return nil, nil, errors.Join(errors.New("could not write file reader parameter to memory"), p.Free(paramPointer))
+	}
 
 	res, err := p.call("FPDF_FILEACCESS_Create", uint64(fileSize), paramPointer)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, errors.Join(err, p.Free(paramPointer))
 	}
 
 	fileAccessPointer := res[0]
+	if fileAccessPointer == 0 {
+		return nil, nil, errors.Join(errors.New("could not create file access"), p.Free(paramPointer))
+	}
 
 	fileReaderRef := &FileReaderRef{
 		Reader:       reader,
@@ -113,6 +121,9 @@ type FileWriterKey struct {
 type CString struct {
 	Pointer uint64
 	Free    func()
+	// FreeWithError reports the first release attempt's result. Both cleanup
+	// functions share that attempt, so calling either again is safe.
+	FreeWithError func() error
 }
 
 func (p *PdfiumImplementation) CString(input string) (*CString, error) {
@@ -126,14 +137,19 @@ func (p *PdfiumImplementation) CString(input string) (*CString, error) {
 
 	// Write string + null terminator.
 	if !p.Module.Memory().Write(uint32(pointer), append([]byte(input), byte(0))) {
-		return nil, errors.New("could not write CString data")
+		return nil, errors.Join(errors.New("could not write CString data"), p.Free(pointer))
 	}
 
+	var once sync.Once
+	var freeErr error
+	freeWithError := func() error {
+		once.Do(func() { freeErr = p.Free(pointer) })
+		return freeErr
+	}
 	return &CString{
-		Pointer: pointer,
-		Free: func() {
-			p.Free(pointer)
-		},
+		Pointer:       pointer,
+		Free:          func() { _ = freeWithError() },
+		FreeWithError: freeWithError,
 	}, nil
 }
 
@@ -696,7 +712,7 @@ func (p *PdfiumImplementation) Malloc(size uint64) (uint64, error) {
 	if memset := p.Fn("memset"); memset != nil {
 		_, err = p.callFn(memset, pointer, 0, size)
 		if err != nil {
-			return 0, err
+			return 0, errors.Join(err, p.Free(pointer))
 		}
 
 		return pointer, nil
@@ -705,7 +721,7 @@ func (p *PdfiumImplementation) Malloc(size uint64) (uint64, error) {
 	// Fallback for modules that don't export memset.
 	ok := p.Module.Memory().Write(uint32(pointer), make([]byte, size))
 	if !ok {
-		return 0, errors.New("could not write nulls to memory")
+		return 0, errors.Join(errors.New("could not write nulls to memory"), p.Free(pointer))
 	}
 
 	return pointer, nil
@@ -730,10 +746,7 @@ func (p *PdfiumImplementation) MallocNoZero(size uint64) (uint64, error) {
 
 func (p *PdfiumImplementation) Free(pointer uint64) error {
 	_, err := p.callFn(p.Functions["free"], pointer)
-	if err != nil {
-		return err
-	}
-	return nil
+	return p.rememberCleanupError(err)
 }
 
 func (p *PdfiumImplementation) CSizeUInt() uint64 {

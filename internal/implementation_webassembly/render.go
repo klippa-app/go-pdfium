@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"math"
 	"os"
+	"sync"
 	"unsafe"
 
 	"github.com/klippa-app/go-pdfium/enums"
@@ -219,9 +220,11 @@ func (p *PdfiumImplementation) RenderPageInDPI(request *requests.RenderPageInDPI
 		return nil, err
 	}
 
+	cleanup := p.checkedRenderCleanup(rendered.cleanup)
 	return &responses.RenderPageInDPI{
-		CleanupFunc: rendered.cleanup,
-		Result:      rendered.singlePage(),
+		CleanupFunc:          func() { _ = cleanup() },
+		CleanupWithErrorFunc: cleanup,
+		Result:               rendered.singlePage(),
 	}, nil
 }
 
@@ -257,9 +260,11 @@ func (p *PdfiumImplementation) RenderPagesInDPI(request *requests.RenderPagesInD
 		return nil, err
 	}
 
+	cleanup := p.checkedRenderCleanup(rendered.cleanup)
 	return &responses.RenderPagesInDPI{
-		CleanupFunc: rendered.cleanup,
-		Result:      rendered.RenderPages,
+		CleanupFunc:          func() { _ = cleanup() },
+		CleanupWithErrorFunc: cleanup,
+		Result:               rendered.RenderPages,
 	}, nil
 }
 
@@ -325,9 +330,11 @@ func (p *PdfiumImplementation) RenderPageInPixels(request *requests.RenderPageIn
 		return nil, err
 	}
 
+	cleanup := p.checkedRenderCleanup(rendered.cleanup)
 	return &responses.RenderPageInPixels{
-		CleanupFunc: rendered.cleanup,
-		Result:      rendered.singlePage(),
+		CleanupFunc:          func() { _ = cleanup() },
+		CleanupWithErrorFunc: cleanup,
+		Result:               rendered.singlePage(),
 	}, nil
 }
 
@@ -362,9 +369,11 @@ func (p *PdfiumImplementation) RenderPagesInPixels(request *requests.RenderPages
 		return nil, err
 	}
 
+	cleanup := p.checkedRenderCleanup(rendered.cleanup)
 	return &responses.RenderPagesInPixels{
-		CleanupFunc: rendered.cleanup,
-		Result:      rendered.RenderPages,
+		CleanupFunc:          func() { _ = cleanup() },
+		CleanupWithErrorFunc: cleanup,
+		Result:               rendered.RenderPages,
 	}, nil
 }
 
@@ -443,7 +452,17 @@ func validateRenderImageFormat(imageFormat requests.RenderImageFormat) error {
 type renderedPages struct {
 	responses.RenderPages
 	pixelsPtr uint64
-	cleanup   func()
+	cleanup   func() error
+}
+
+// checkedRenderCleanup serializes public cleanup with other instance calls.
+// Internal render helpers already hold the lock and call cleanup directly.
+func (p *PdfiumImplementation) checkedRenderCleanup(cleanup func() error) func() error {
+	return func() error {
+		p.Lock()
+		defer p.Unlock()
+		return cleanup()
+	}
 }
 
 // singlePage returns the response of a render that contains exactly one page.
@@ -488,7 +507,7 @@ func (r *renderedPages) toFileResponse(singlePage bool) *responses.RenderToFile 
 }
 
 // renderPages renders a list of pages, the result is an image.
-func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*renderedPages, error) {
+func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (result *renderedPages, err error) {
 	totalWidth := 0
 	totalHeight := 0
 
@@ -574,10 +593,20 @@ func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*re
 		return nil, errors.New("could not create bitmap, the image to render is most likely too large")
 	}
 
-	releaseFunc := func() {
-		// Release bitmap resources and buffers.
-		p.call("FPDFBitmap_Destroy", bitmap)
+	var releaseOnce sync.Once
+	var releaseErr error
+	releaseFunc := func() error {
+		releaseOnce.Do(func() {
+			_, releaseErr = p.call("FPDFBitmap_Destroy", bitmap)
+			p.rememberCleanupError(releaseErr)
+		})
+		return releaseErr
 	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, releaseFunc())
+		}
+	}()
 
 	pagesInfo := make([]responses.RenderPagesPage, len(pages))
 	currentOffset := 0
@@ -592,7 +621,6 @@ func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*re
 		}
 		index, hasTransparency, err := p.renderPage(bitmap, pages[i], currentOffset, imageFormat)
 		if err != nil {
-			releaseFunc()
 			return nil, err
 		}
 		pagesInfo[i].Page = index
@@ -606,7 +634,6 @@ func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*re
 		// due to alignment.
 		res, err := p.call("FPDFBitmap_GetStride", bitmap)
 		if err != nil {
-			releaseFunc()
 			return nil, err
 		}
 
@@ -619,7 +646,6 @@ func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*re
 	// The same 32 bit reasoning as above, the grayscale stride only becomes
 	// known here because PDFium decides it.
 	if imageSize > math.MaxUint32 {
-		releaseFunc()
 		return nil, errors.New("the image to render is too large")
 	}
 
@@ -628,14 +654,12 @@ func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*re
 	// The pointer to the first byte of the bitmap buffer.
 	res, err := p.call("FPDFBitmap_GetBuffer", bitmap)
 	if err != nil {
-		releaseFunc()
 		return nil, err
 	}
 
 	// Create a view of the underlying memory, not a copy.
 	data, success := p.Module.Memory().Read(uint32(res[0]), size)
 	if !success {
-		releaseFunc()
 		return nil, errors.New("could not get bitmap buffer")
 	}
 
@@ -662,7 +686,7 @@ func (p *PdfiumImplementation) renderPages(pages []renderPage, padding int) (*re
 }
 
 // renderPage renders a specific page in a specific size on a bitmap.
-func (p *PdfiumImplementation) renderPage(bitmap uint64, pageToRender renderPage, offset int, imageFormat requests.RenderImageFormat) (int, bool, error) {
+func (p *PdfiumImplementation) renderPage(bitmap uint64, pageToRender renderPage, offset int, imageFormat requests.RenderImageFormat) (index int, transparent bool, resultErr error) {
 	pageHandle, err := p.loadPage(pageToRender.Page)
 	if err != nil {
 		return 0, false, err
@@ -759,10 +783,27 @@ func (p *PdfiumImplementation) renderPage(bitmap uint64, pageToRender renderPage
 
 		res, err = p.call("FPDFDOC_InitFormFillEnvironment", *documentHandle.handle, formInfoStruct)
 		if err != nil {
-			return 0, false, err
+			// A trap can happen after the environment borrowed info, without
+			// returning a handle. Discard the worker and reclaim both via module
+			// destruction rather than freeing memory that may still be referenced.
+			return 0, false, p.rememberCleanupError(err)
 		}
 
 		formHandle := res[0]
+		defer func() {
+			if formHandle != 0 {
+				_, exitErr := p.call("FPDFDOC_ExitFormFillEnvironment", formHandle)
+				resultErr = errors.Join(resultErr, p.rememberCleanupError(exitErr))
+				if exitErr != nil {
+					// The environment may still refer to info. Its dependent allocation
+					// must stay alive until the failed worker's module is destroyed.
+					return
+				}
+			}
+			// The bundled WASM allocates info with malloc; Exit only invokes its
+			// host Release callback and frees the environment, not this allocation.
+			resultErr = errors.Join(resultErr, p.Free(formInfoStruct))
+		}()
 		if formHandle == 0 {
 			return 0, false, errors.New("could not init form fill environment")
 		}
@@ -775,10 +816,6 @@ func (p *PdfiumImplementation) renderPage(bitmap uint64, pageToRender renderPage
 			return 0, false, err
 		}
 
-		_, err = p.call("FPDFDOC_ExitFormFillEnvironment", formHandle)
-		if err != nil {
-			return 0, false, err
-		}
 	}
 
 	return pageHandle.index, hasTransparency, nil
@@ -822,7 +859,7 @@ func (p *PdfiumImplementation) renderForFile(request *requests.RenderToFile) (*r
 // touch the instance, so RenderToFile does that after the lock is released.
 // This keeps the lock free for other work, like the form fill timer callback
 // which skips its tick when the instance is busy.
-func (p *PdfiumImplementation) renderAndEncode(request *requests.RenderToFile) (*bytes.Buffer, *responses.RenderToFile, error) {
+func (p *PdfiumImplementation) renderAndEncode(request *requests.RenderToFile) (buffer *bytes.Buffer, response *responses.RenderToFile, err error) {
 	p.Lock()
 	defer p.Unlock()
 
@@ -830,7 +867,12 @@ func (p *PdfiumImplementation) renderAndEncode(request *requests.RenderToFile) (
 	if err != nil {
 		return nil, nil, err
 	}
-	defer rendered.cleanup()
+	defer func() {
+		err = errors.Join(err, rendered.cleanup())
+		if err != nil {
+			buffer, response = nil, nil
+		}
+	}()
 
 	renderedImage := rendered.RenderedImage
 

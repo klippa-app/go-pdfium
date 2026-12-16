@@ -12,6 +12,8 @@ type DocumentHandle struct {
 	nativeRef     references.FPDF_DOCUMENT // A string that is our reference inside the process. We need this to close the documents in DestroyLibrary.
 	dataPointer   *uint64
 	fileHandleRef *uint32
+	closed        bool
+	closeErr      error
 
 	// dataAvail is the availability provider this document was parsed from,
 	// when it came from FPDFAvail_GetDocument. PDFium requires the provider
@@ -64,75 +66,100 @@ func (d *DocumentHandle) getBookmarkHandle(bookmarkRef references.FPDF_BOOKMARK)
 
 // Close closes the internal references in FPDF
 func (d *DocumentHandle) Close(pi *PdfiumImplementation) error {
-	if d.handle == nil {
-		return errors.New("no current document")
+	if d.closed {
+		return d.closeErr
 	}
+	d.closed = true
+	var closeErr error
 
+	currentPage := d.currentPage
 	if d.currentPage != nil {
-		d.currentPage.Close(pi)
+		closeErr = errors.Join(closeErr, d.currentPage.Close(pi))
+		delete(pi.pageRefs, d.currentPage.nativeRef)
 		d.currentPage = nil
 	}
 
-	for i := range d.pageRefs {
-		d.pageRefs[i].Close(pi)
+	for i, page := range d.pageRefs {
+		if page != currentPage {
+			closeErr = errors.Join(closeErr, page.Close(pi))
+		}
+		delete(pi.pageRefs, i)
 		delete(d.pageRefs, i)
 	}
 
 	// Remove refs, they don't have a close method.
 	for i := range d.bookmarkRefs {
+		delete(pi.bookmarkRefs, i)
 		delete(d.bookmarkRefs, i)
 	}
 
 	for i := range d.destRefs {
+		delete(pi.destRefs, i)
 		delete(d.destRefs, i)
 	}
 
 	for i := range d.pageLinkRefs {
+		delete(pi.pageLinkRefs, i)
 		delete(d.pageLinkRefs, i)
 	}
 
 	for i := range d.schHandleRefs {
+		delete(pi.schHandleRefs, i)
 		delete(d.schHandleRefs, i)
 	}
 
 	for i := range d.textPageRefs {
+		delete(pi.textPageRefs, i)
 		delete(d.textPageRefs, i)
 	}
 
 	for i := range d.pageRangeRefs {
+		delete(pi.pageRangeRefs, i)
 		delete(d.pageRangeRefs, i)
 	}
 
 	for i := range d.formHandleRefs {
+		delete(pi.formHandleRefs, i)
 		delete(d.formHandleRefs, i)
 	}
 
 	for i := range d.signatureRefs {
+		delete(pi.signatureRefs, i)
 		delete(d.signatureRefs, i)
 	}
 
 	for i := range d.attachmentRefs {
+		delete(pi.attachmentRefs, i)
 		delete(d.attachmentRefs, i)
 	}
 
 	for i := range d.javaScriptActionRefs {
+		delete(pi.javaScriptActionRefs, i)
 		delete(d.javaScriptActionRefs, i)
 	}
 
 	for i := range d.searchRefs {
+		delete(pi.searchRefs, i)
 		delete(d.searchRefs, i)
 	}
 
 	for i := range d.structTreeRefs {
+		delete(pi.structTreeRefs, i)
 		delete(d.structTreeRefs, i)
 	}
 
 	for i := range d.structElementRefs {
+		delete(pi.structElementRefs, i)
 		delete(d.structElementRefs, i)
 	}
 
-	pi.call("FPDF_CloseDocument", *d.handle)
-	d.handle = nil
+	if d.handle != nil {
+		_, err := pi.call("FPDF_CloseDocument", *d.handle)
+		closeErr = errors.Join(closeErr, err)
+		d.handle = nil
+	} else {
+		closeErr = errors.Join(closeErr, errors.New("no current document"))
+	}
 
 	// Remove reference to data.
 	if d.data != nil {
@@ -141,24 +168,26 @@ func (d *DocumentHandle) Close(pi *PdfiumImplementation) error {
 
 	// Free pointer to data.
 	if d.dataPointer != nil {
-		pi.Free(*d.dataPointer)
+		closeErr = errors.Join(closeErr, pi.Free(*d.dataPointer))
 		d.dataPointer = nil
 	}
 
 	// Cleanup file handle.
 	if d.fileHandleRef != nil {
-		pi.releaseFileReader(*d.fileHandleRef)
+		closeErr = errors.Join(closeErr, pi.releaseFileReader(*d.fileHandleRef))
+		d.fileHandleRef = nil
 	}
 
 	// Release the availability provider this document was parsed from. When
 	// the caller already destroyed it, this is what actually destroys it.
 	if d.dataAvail != nil {
 		d.dataAvail.openDocuments--
-		d.dataAvail.destroyIfUnused(pi)
+		closeErr = errors.Join(closeErr, d.dataAvail.destroyIfUnused(pi))
 		d.dataAvail = nil
 	}
 
-	return nil
+	d.closeErr = pi.rememberCleanupError(closeErr)
+	return d.closeErr
 }
 
 type PageHandle struct {
@@ -172,18 +201,27 @@ type PageHandle struct {
 	// that text pages, page objects and annotations obtained from them
 	// remain valid memory.
 	stalePages []uint64
+	closed     bool
+	closeErr   error
 }
 
 // Close closes the internal references in FPDF
-func (p *PageHandle) Close(pi *PdfiumImplementation) {
+func (p *PageHandle) Close(pi *PdfiumImplementation) error {
+	if p.closed {
+		return p.closeErr
+	}
+	p.closed = true
 	if p.handle != nil {
-		pi.call("FPDF_ClosePage", *p.handle)
+		_, err := pi.call("FPDF_ClosePage", *p.handle)
+		p.closeErr = errors.Join(p.closeErr, err)
 		p.handle = nil
 	}
 	for _, stalePage := range p.stalePages {
-		pi.call("FPDF_ClosePage", stalePage)
+		_, err := pi.call("FPDF_ClosePage", stalePage)
+		p.closeErr = errors.Join(p.closeErr, err)
 	}
 	p.stalePages = nil
+	return pi.rememberCleanupError(p.closeErr)
 }
 
 type BookmarkHandle struct {

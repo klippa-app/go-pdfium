@@ -100,7 +100,11 @@ func (p *PdfiumImplementation) Fn(name string) Function {
 
 // Here is the real implementation of Pdfium
 type PdfiumImplementation struct {
-	mutex *sync.Mutex
+	// A failed cleanup prevents another use of the required document/render path.
+	pendingCleanupErr error
+	mutex             *sync.Mutex
+	closed            bool
+	closeErr          error
 
 	// The WebAssembly runtime that executes this instance.
 	Context   context.Context
@@ -162,6 +166,15 @@ type PdfiumImplementation struct {
 	instanceRef int
 }
 
+// rememberCleanupError keeps failures observable at the eventual Close boundary.
+// Callers hold the implementation lock; Close itself already collects its errors.
+func (p *PdfiumImplementation) rememberCleanupError(err error) error {
+	if err != nil && !p.closed {
+		p.pendingCleanupErr = errors.Join(p.pendingCleanupErr, err)
+	}
+	return err
+}
+
 func (p *PdfiumImplementation) Ping() (string, error) {
 	return "Pong", nil
 }
@@ -183,19 +196,14 @@ func (p *PdfiumImplementation) TryLock() bool {
 	return p.mutex.TryLock()
 }
 
-func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*responses.OpenDocument, error) {
+func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (response *responses.OpenDocument, err error) {
 	p.Lock()
 	defer p.Unlock()
-
-	var cPasswordPointer uint64
-	if request.Password != nil {
-		cPassword, err := p.CString(*request.Password)
-		if err != nil {
-			return nil, err
-		}
-
-		defer cPassword.Free()
-		cPasswordPointer = cPassword.Pointer
+	if p.closed {
+		return nil, errors.New("pdfium instance is closed")
+	}
+	if p.pendingCleanupErr != nil {
+		return nil, p.pendingCleanupErr
 	}
 
 	nativeDoc := &DocumentHandle{
@@ -215,8 +223,44 @@ func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*re
 		structElementRefs:    map[references.FPDF_STRUCTELEMENT]*StructElementHandle{},
 	}
 
+	var cPassword, cFilePath *CString
+	defer func() {
+		if cFilePath != nil {
+			err = errors.Join(err, cFilePath.FreeWithError())
+		}
+		if cPassword != nil {
+			err = errors.Join(err, cPassword.FreeWithError())
+		}
+		if err == nil {
+			return
+		}
+
+		response = nil
+		if nativeDoc.handle != nil {
+			err = errors.Join(err, nativeDoc.Close(p))
+		} else {
+			if nativeDoc.dataPointer != nil {
+				err = errors.Join(err, p.Free(*nativeDoc.dataPointer))
+				nativeDoc.dataPointer = nil
+			}
+			if nativeDoc.fileHandleRef != nil {
+				err = errors.Join(err, p.releaseFileReader(*nativeDoc.fileHandleRef))
+				nativeDoc.fileHandleRef = nil
+			}
+		}
+		delete(p.documentRefs, nativeDoc.nativeRef)
+	}()
+
+	var cPasswordPointer uint64
+	if request.Password != nil {
+		cPassword, err = p.CString(*request.Password)
+		if err != nil {
+			return nil, err
+		}
+		cPasswordPointer = cPassword.Pointer
+	}
+
 	var doc *uint64
-	var dataPointer *uint64
 	if request.File != nil {
 		fileData := *request.File
 
@@ -227,7 +271,7 @@ func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*re
 			return nil, err
 		}
 
-		dataPointer = &dataPtr
+		nativeDoc.dataPointer = &dataPtr
 
 		if !p.Module.Memory().Write(uint32(dataPtr), fileData) {
 			return nil, errors.New("could not write file data to memory")
@@ -274,14 +318,12 @@ func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*re
 			return nil, fmt.Errorf("you tried to use Windows volume %s, using Windows volumes is not possible in WebAssembly, you will need to mount your volume in the FSConfig and use POSIX style paths, ee the project README for more information on file handling", volume)
 		}
 
-		cFilePathPointer, err := p.CString(filePath)
+		cFilePath, err = p.CString(filePath)
 		if err != nil {
 			return nil, err
 		}
 
-		defer cFilePathPointer.Free()
-
-		res, err := p.call("FPDF_LoadDocument", cFilePathPointer.Pointer, cPasswordPointer)
+		res, err := p.call("FPDF_LoadDocument", cFilePath.Pointer, cPasswordPointer)
 		if err != nil {
 			return nil, err
 		}
@@ -341,15 +383,6 @@ func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*re
 			pdfiumError = pdfium_errors.ErrUnexpected
 		}
 
-		// Cleanup when file loading didn't work.
-		if nativeDoc.fileHandleRef != nil {
-			p.releaseFileReader(*nativeDoc.fileHandleRef)
-		}
-
-		if dataPointer != nil {
-			p.Free(*dataPointer)
-		}
-
 		return nil, pdfiumError
 	}
 
@@ -357,7 +390,6 @@ func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*re
 	nativeDoc.handle = doc
 	nativeDoc.data = request.File
 	nativeDoc.nativeRef = references.FPDF_DOCUMENT(documentRef.String())
-	nativeDoc.dataPointer = dataPointer
 	p.documentRefs[nativeDoc.nativeRef] = nativeDoc
 
 	return &responses.OpenDocument{
@@ -368,19 +400,20 @@ func (p *PdfiumImplementation) OpenDocument(request *requests.OpenDocument) (*re
 func (p *PdfiumImplementation) Close() error {
 	p.Lock()
 	defer p.Unlock()
+	if p.closed {
+		return p.closeErr
+	}
+	p.closed = true
+	closeErr := p.pendingCleanupErr
 
 	for i := range p.documentRefs {
-		err := p.documentRefs[i].Close(p)
-		if err != nil {
-			return err
-		}
-
-		delete(p.documentRefs, p.documentRefs[i].nativeRef)
+		closeErr = errors.Join(closeErr, p.documentRefs[i].Close(p))
+		delete(p.documentRefs, i)
 	}
 
 	for i := range p.pageRefs {
-		// Already closed by the document close.
-		delete(p.pageRefs, p.pageRefs[i].nativeRef)
+		closeErr = errors.Join(closeErr, p.pageRefs[i].Close(p))
+		delete(p.pageRefs, i)
 	}
 
 	// Remove refs, they don't have a close method.
@@ -464,9 +497,7 @@ func (p *PdfiumImplementation) Close() error {
 		// The documents parsed from these providers were closed above, so
 		// there is nothing reading through them anymore.
 		p.dataAvailRefs[i].destroyRequested = true
-		if err := p.dataAvailRefs[i].destroyIfUnused(p); err != nil {
-			return err
-		}
+		closeErr = errors.Join(closeErr, p.dataAvailRefs[i].destroyIfUnused(p))
 
 		delete(p.dataAvailRefs, i)
 	}
@@ -501,10 +532,11 @@ func (p *PdfiumImplementation) Close() error {
 
 	for i := range p.fileReaders {
 		// Cleanup file handle.
-		p.releaseFileReader(i)
+		closeErr = errors.Join(closeErr, p.releaseFileReader(i))
 	}
 
-	return nil
+	p.closeErr = closeErr
+	return p.closeErr
 }
 
 func (p *PdfiumImplementation) getDocumentHandle(documentRef references.FPDF_DOCUMENT) (*DocumentHandle, error) {
