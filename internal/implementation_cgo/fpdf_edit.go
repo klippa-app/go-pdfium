@@ -327,14 +327,9 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFile(request *requests.FPDFI
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle C.FPDF_PAGE
-	if request.Page != nil {
-		loadedPage, err := p.loadPage(*request.Page)
-		if err != nil {
-			return nil, err
-		}
-
-		pageHandle = loadedPage.handle
+	pagesPointer, pagesCount, err := p.imageObjPages(request.Page, request.Pages, request.Count)
+	if err != nil {
+		return nil, err
 	}
 
 	pageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
@@ -383,7 +378,7 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFile(request *requests.FPDFI
 	Pdfium.fileReaders[readerRef.String()] = fileReaderRef
 	p.fileReaders[readerRef.String()] = fileReaderRef
 
-	result := C.FPDFImageObj_LoadJpegFile(&pageHandle, C.int(request.Count), pageObjectHandle.handle, &readerStruct)
+	result := C.FPDFImageObj_LoadJpegFile(pagesPointer, pagesCount, pageObjectHandle.handle, &readerStruct)
 	if int(result) == 0 {
 		return nil, errors.New("could not load jpeg file")
 	}
@@ -403,14 +398,9 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFileInline(request *requests
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle C.FPDF_PAGE
-	if request.Page != nil {
-		loadedPage, err := p.loadPage(*request.Page)
-		if err != nil {
-			return nil, err
-		}
-
-		pageHandle = loadedPage.handle
+	pagesPointer, pagesCount, err := p.imageObjPages(request.Page, request.Pages, request.Count)
+	if err != nil {
+		return nil, err
 	}
 
 	pageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
@@ -459,7 +449,7 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFileInline(request *requests
 	Pdfium.fileReaders[readerRef.String()] = fileReaderRef
 	p.fileReaders[readerRef.String()] = fileReaderRef
 
-	result := C.FPDFImageObj_LoadJpegFileInline(&pageHandle, C.int(request.Count), pageObjectHandle.handle, &readerStruct)
+	result := C.FPDFImageObj_LoadJpegFileInline(pagesPointer, pagesCount, pageObjectHandle.handle, &readerStruct)
 	if int(result) == 0 {
 		return nil, errors.New("could not load jpeg file")
 	}
@@ -497,14 +487,9 @@ func (p *PdfiumImplementation) FPDFImageObj_SetBitmap(request *requests.FPDFImag
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle C.FPDF_PAGE
-	if request.Page != nil {
-		loadedPage, err := p.loadPage(*request.Page)
-		if err != nil {
-			return nil, err
-		}
-
-		pageHandle = loadedPage.handle
+	pagesPointer, pagesCount, err := p.imageObjPages(request.Page, request.Pages, request.Count)
+	if err != nil {
+		return nil, err
 	}
 
 	imageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
@@ -517,7 +502,7 @@ func (p *PdfiumImplementation) FPDFImageObj_SetBitmap(request *requests.FPDFImag
 		return nil, err
 	}
 
-	success := C.FPDFImageObj_SetBitmap(&pageHandle, C.int(request.Count), imageObjectHandle.handle, bitmapHandle.handle)
+	success := C.FPDFImageObj_SetBitmap(pagesPointer, pagesCount, imageObjectHandle.handle, bitmapHandle.handle)
 	if int(success) == 0 {
 		return nil, errors.New("could not set image object bitmap")
 	}
@@ -1427,4 +1412,46 @@ func (p *PdfiumImplementation) FPDFFormObj_GetObject(request *requests.FPDFFormO
 	return &responses.FPDFFormObj_GetObject{
 		PageObject: formObjectHandle.nativeRef,
 	}, nil
+}
+
+// imageObjPages builds a nil-terminated C array of pages for the FPDFImageObj_* functions
+// that take a FPDF_PAGE* and a count. Page and Pages are mutually exclusive; Count may be 0 (derived) or must match the number of pages.
+// The returned pointer is nil when there are no pages.
+func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*requests.Page, count int) (*C.FPDF_PAGE, C.int, error) {
+	if page != nil && len(pages) > 0 {
+		return nil, 0, errors.New("Page and Pages can't both be given")
+	}
+
+	if page != nil {
+		if count != 0 && count != 1 {
+			return nil, 0, errors.New("Count must be 0 or 1 when Page is given")
+		}
+		pages = []*requests.Page{page}
+	} else if len(pages) > 0 {
+		if count != 0 && count != len(pages) {
+			return nil, 0, errors.New("Count must be 0 or the length of Pages when Pages is given")
+		}
+	} else if count != 0 {
+		return nil, 0, errors.New("Count must be 0 when no pages are given")
+	}
+
+	if len(pages) == 0 {
+		return nil, 0, nil
+	}
+
+	handles := make([]C.FPDF_PAGE, len(pages)+1) // The last item stays nil as terminator.
+	for i := range pages {
+		if pages[i] == nil {
+			return nil, 0, errors.New("page can't be nil")
+		}
+
+		loadedPage, err := p.loadPage(*pages[i])
+		if err != nil {
+			return nil, 0, err
+		}
+
+		handles[i] = loadedPage.handle
+	}
+
+	return &handles[0], C.int(len(pages)), nil
 }

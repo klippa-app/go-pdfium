@@ -239,8 +239,9 @@ type FPDFPageObjMark_RemoveParam struct {
 }
 
 type FPDFImageObj_LoadJpegFile struct {
-	Page           *Page // The start of all loaded pages, may be nil.
-	Count          int   // Number of pages, may be 0.
+	Page           *Page   // Deprecated: use Pages. Can't be combined with Pages.
+	Pages          []*Page // The loaded pages that use the image object, may be empty. The count is derived from the length.
+	Count          int     // Deprecated: calculated automatically when 0. Must be 0 or 1 with Page, or 0 or len(Pages) with Pages.
 	ImageObject    references.FPDF_PAGEOBJECT
 	FileData       []byte
 	FileReader     io.ReadSeeker
@@ -249,8 +250,9 @@ type FPDFImageObj_LoadJpegFile struct {
 }
 
 type FPDFImageObj_LoadJpegFileInline struct {
-	Page           *Page // The start of all loaded pages, may be nil.
-	Count          int   // Number of pages, may be 0.
+	Page           *Page   // Deprecated: use Pages. Can't be combined with Pages.
+	Pages          []*Page // The loaded pages that use the image object, may be empty. The count is derived from the length.
+	Count          int     // Deprecated: calculated automatically when 0. Must be 0 or 1 with Page, or 0 or len(Pages) with Pages.
 	ImageObject    references.FPDF_PAGEOBJECT
 	FileData       []byte
 	FileReader     io.ReadSeeker
@@ -264,8 +266,9 @@ type FPDFImageObj_SetMatrix struct {
 }
 
 type FPDFImageObj_SetBitmap struct {
-	Page        *Page
-	Count       int
+	Page        *Page   // Deprecated: use Pages. Can't be combined with Pages.
+	Pages       []*Page // The loaded pages that use the image object, may be empty. The count is derived from the length.
+	Count       int     // Deprecated: calculated automatically when 0. Must be 0 or 1 with Page, or 0 or len(Pages) with Pages.
 	ImageObject references.FPDF_PAGEOBJECT
 	Bitmap      references.FPDF_BITMAP
 }
