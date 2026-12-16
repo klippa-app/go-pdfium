@@ -100,6 +100,7 @@ func (p *PdfiumImplementation) FPDF_ImportPagesByIndex(request *requests.FPDF_Im
 		if err != nil {
 			return nil, err
 		}
+		defer p.Free(pageIndices)
 
 		for i := range request.PageIndices {
 			success := p.Module.Memory().WriteUint32Le(uint32(pageIndices)+(uint32(i)*uint32(p.CSizeInt())), uint32(request.PageIndices[i]))
