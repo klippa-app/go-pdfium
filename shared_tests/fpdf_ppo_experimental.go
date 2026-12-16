@@ -263,6 +263,32 @@ var _ = Describe("fpdf_ppo", func() {
 						Expect(FPDF_NewXObjectFromPage.XObject).To(Not(BeNil()))
 					})
 
+					It("reads the page from the source document and creates the xobject in the destination document", func() {
+						// The destination has no pages, so this only works when the
+						// source and destination are passed to PDFium in the right order.
+						emptyDoc, err := PdfiumInstance.FPDF_CreateNewDocument(&requests.FPDF_CreateNewDocument{})
+						Expect(err).To(BeNil())
+						defer PdfiumInstance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{Document: emptyDoc.Document})
+
+						FPDF_NewXObjectFromPage, err := PdfiumInstance.FPDF_NewXObjectFromPage(&requests.FPDF_NewXObjectFromPage{
+							Source:          doc2,
+							Destination:     emptyDoc.Document,
+							SourcePageIndex: 0,
+						})
+						Expect(err).To(BeNil())
+						Expect(FPDF_NewXObjectFromPage).To(Not(BeNil()))
+						Expect(FPDF_NewXObjectFromPage.XObject).To(Not(BeNil()))
+
+						// Swapped, the source would have no page 0.
+						FPDF_NewXObjectFromPage, err = PdfiumInstance.FPDF_NewXObjectFromPage(&requests.FPDF_NewXObjectFromPage{
+							Source:          emptyDoc.Document,
+							Destination:     doc2,
+							SourcePageIndex: 0,
+						})
+						Expect(err).To(MatchError("creation of xobject failed"))
+						Expect(FPDF_NewXObjectFromPage).To(BeNil())
+					})
+
 					It("closes an xobject when calling FPDF_NewXObjectFromPage", func() {
 						FPDF_NewXObjectFromPage, err := PdfiumInstance.FPDF_NewXObjectFromPage(&requests.FPDF_NewXObjectFromPage{
 							Source:          doc2,
