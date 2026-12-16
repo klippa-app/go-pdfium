@@ -526,15 +526,11 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFile(request *requests.FPDFI
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle uint64
-	if request.Page != nil {
-		loadedPage, err := p.loadPage(*request.Page)
-		if err != nil {
-			return nil, err
-		}
-
-		pageHandle = *loadedPage.handle
+	pagesPointer, pagesCount, freePages, err := p.imageObjPages(request.Page, request.Pages, request.Count)
+	if err != nil {
+		return nil, err
 	}
+	defer freePages()
 
 	pageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
 	if err != nil {
@@ -567,7 +563,7 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFile(request *requests.FPDFI
 		return nil, err
 	}
 
-	res, err := p.call("FPDFImageObj_LoadJpegFile", pageHandle, *(*uint64)(unsafe.Pointer(&request.Count)), *pageObjectHandle.handle, *fileAccessPointer)
+	res, err := p.call("FPDFImageObj_LoadJpegFile", pagesPointer, pagesCount, *pageObjectHandle.handle, *fileAccessPointer)
 	if err != nil {
 		return nil, err
 	}
@@ -592,15 +588,11 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFileInline(request *requests
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle uint64
-	if request.Page != nil {
-		loadedPage, err := p.loadPage(*request.Page)
-		if err != nil {
-			return nil, err
-		}
-
-		pageHandle = *loadedPage.handle
+	pagesPointer, pagesCount, freePages, err := p.imageObjPages(request.Page, request.Pages, request.Count)
+	if err != nil {
+		return nil, err
 	}
+	defer freePages()
 
 	pageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
 	if err != nil {
@@ -633,7 +625,7 @@ func (p *PdfiumImplementation) FPDFImageObj_LoadJpegFileInline(request *requests
 		return nil, err
 	}
 
-	res, err := p.call("FPDFImageObj_LoadJpegFileInline", pageHandle, *(*uint64)(unsafe.Pointer(&request.Count)), *pageObjectHandle.handle, *fileAccessPointer)
+	res, err := p.call("FPDFImageObj_LoadJpegFileInline", pagesPointer, pagesCount, *pageObjectHandle.handle, *fileAccessPointer)
 	if err != nil {
 		return nil, err
 	}
@@ -681,15 +673,11 @@ func (p *PdfiumImplementation) FPDFImageObj_SetBitmap(request *requests.FPDFImag
 	p.Lock()
 	defer p.Unlock()
 
-	var pageHandle uint64
-	if request.Page != nil {
-		loadedPage, err := p.loadPage(*request.Page)
-		if err != nil {
-			return nil, err
-		}
-
-		pageHandle = *loadedPage.handle
+	pagesPointer, pagesCount, freePages, err := p.imageObjPages(request.Page, request.Pages, request.Count)
+	if err != nil {
+		return nil, err
 	}
+	defer freePages()
 
 	imageObjectHandle, err := p.getPageObjectHandle(request.ImageObject)
 	if err != nil {
@@ -701,7 +689,7 @@ func (p *PdfiumImplementation) FPDFImageObj_SetBitmap(request *requests.FPDFImag
 		return nil, err
 	}
 
-	res, err := p.call("FPDFImageObj_SetBitmap", pageHandle, *(*uint64)(unsafe.Pointer(&request.Count)), *imageObjectHandle.handle, *bitmapHandle.handle)
+	res, err := p.call("FPDFImageObj_SetBitmap", pagesPointer, pagesCount, *imageObjectHandle.handle, *bitmapHandle.handle)
 	if err != nil {
 		return nil, err
 	}
@@ -4293,4 +4281,69 @@ func (p *PdfiumImplementation) FPDFTextObj_SetFontSize(request *requests.FPDFTex
 	}
 
 	return &responses.FPDFTextObj_SetFontSize{}, nil
+}
+
+// imageObjPages builds a zero-terminated array of pages in guest memory for the FPDFImageObj_*
+// functions that take a FPDF_PAGE* and a count. Page and Pages are mutually exclusive; Count may be 0 (derived) or must match the number of pages.
+// Count is ignored when no pages are given.
+// The returned pointer is 0 when there are no pages. The returned function frees the array.
+func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*requests.Page, count int) (uint64, uint64, func(), error) {
+	noop := func() {}
+	if page != nil && len(pages) > 0 {
+		return 0, 0, noop, errors.New("Page and Pages can't both be given")
+	}
+
+	if page != nil {
+		if count != 0 && count != 1 {
+			return 0, 0, noop, errors.New("Count must be 0 or 1 when Page is given")
+		}
+		pages = []*requests.Page{page}
+	} else if len(pages) > 0 {
+		if count != 0 && count != len(pages) {
+			return 0, 0, noop, errors.New("Count must be 0 or the length of Pages when Pages is given")
+		}
+	}
+
+	if len(pages) == 0 {
+		return 0, 0, noop, nil
+	}
+
+	handles := make([]uint64, len(pages))
+	loadedPages := make([]*PageHandle, len(pages))
+	for i := range pages {
+		if pages[i] == nil {
+			return 0, 0, noop, errors.New("page can't be nil")
+		}
+
+		loadedPage, err := p.loadPage(*pages[i])
+		if err != nil {
+			return 0, 0, noop, err
+		}
+
+		loadedPages[i] = loadedPage
+		handles[i] = *loadedPage.handle
+	}
+
+	// Loading a page by index closes the previously loaded page of that document,
+	// so an earlier page may have been closed while loading a later one.
+	for i := range loadedPages {
+		if p.pageRefs[loadedPages[i].nativeRef] != loadedPages[i] {
+			return 0, 0, noop, errors.New("Pages of the same document can't be given by index together, use page references (ByReference) instead")
+		}
+	}
+
+	// Malloc zeroes the memory, so the extra last item is the terminator.
+	pointer, err := p.Malloc((uint64(len(pages)) + 1) * p.CSizePointer())
+	if err != nil {
+		return 0, 0, noop, err
+	}
+
+	for i := range handles {
+		if !p.Module.Memory().WriteUint32Le(uint32(pointer)+uint32(i)*uint32(p.CSizePointer()), uint32(handles[i])) {
+			p.Free(pointer)
+			return 0, 0, noop, errors.New("could not write page handles to memory")
+		}
+	}
+
+	return pointer, uint64(len(pages)), func() { p.Free(pointer) }, nil
 }

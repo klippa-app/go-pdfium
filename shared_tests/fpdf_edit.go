@@ -737,6 +737,63 @@ var _ = Describe("fpdf_edit", func() {
 				})
 
 				Context("not inline", func() {
+					It("allows for a jpeg file to be loaded into multiple pages", func() {
+						fileData, err := os.ReadFile(TestDataPath + "/testdata/mona_lisa.jpg")
+						Expect(err).To(BeNil())
+
+						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
+							ImageObject: imageObject,
+							FileData:    fileData,
+							Pages:       []*requests.Page{page, page},
+						})
+						Expect(err).To(BeNil())
+						Expect(res).To(Not(BeNil()))
+					})
+
+					It("ignores Count when no pages are given", func() {
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Count:       3,
+						})
+						Expect(err).To(BeNil())
+						Expect(res).To(Not(BeNil()))
+					})
+
+					It("returns an error when both Page and Pages are given", func() {
+						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Page:        page,
+							Pages:       []*requests.Page{page},
+						})
+						Expect(err).To(MatchError("Page and Pages can't both be given"))
+						Expect(res).To(BeNil())
+					})
+
+					It("returns an error when Count doesn't match the given pages", func() {
+						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Page:        page,
+							Count:       2,
+						})
+						Expect(err).To(MatchError("Count must be 0 or 1 when Page is given"))
+						Expect(res).To(BeNil())
+
+						res, err = PdfiumInstance.FPDFImageObj_LoadJpegFile(&requests.FPDFImageObj_LoadJpegFile{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Pages:       []*requests.Page{page, page},
+							Count:       1,
+						})
+						Expect(err).To(MatchError("Count must be 0 or the length of Pages when Pages is given"))
+						Expect(res).To(BeNil())
+					})
+
 					It("returns an error when giving an invalid page", func() {
 						fileData, err := os.ReadFile(TestDataPath + "/testdata/mona_lisa.jpg")
 						Expect(err).To(BeNil())
@@ -827,6 +884,63 @@ var _ = Describe("fpdf_edit", func() {
 				})
 
 				Context("inline", func() {
+					It("allows for a jpeg file to be loaded into multiple pages", func() {
+						fileData, err := os.ReadFile(TestDataPath + "/testdata/mona_lisa.jpg")
+						Expect(err).To(BeNil())
+
+						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFileInline(&requests.FPDFImageObj_LoadJpegFileInline{
+							ImageObject: imageObject,
+							FileData:    fileData,
+							Pages:       []*requests.Page{page, page},
+						})
+						Expect(err).To(BeNil())
+						Expect(res).To(Not(BeNil()))
+					})
+
+					It("ignores Count when no pages are given", func() {
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFileInline(&requests.FPDFImageObj_LoadJpegFileInline{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Count:       3,
+						})
+						Expect(err).To(BeNil())
+						Expect(res).To(Not(BeNil()))
+					})
+
+					It("returns an error when both Page and Pages are given", func() {
+						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFileInline(&requests.FPDFImageObj_LoadJpegFileInline{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Page:        page,
+							Pages:       []*requests.Page{page},
+						})
+						Expect(err).To(MatchError("Page and Pages can't both be given"))
+						Expect(res).To(BeNil())
+					})
+
+					It("returns an error when Count doesn't match the given pages", func() {
+						page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+						res, err := PdfiumInstance.FPDFImageObj_LoadJpegFileInline(&requests.FPDFImageObj_LoadJpegFileInline{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Page:        page,
+							Count:       2,
+						})
+						Expect(err).To(MatchError("Count must be 0 or 1 when Page is given"))
+						Expect(res).To(BeNil())
+
+						res, err = PdfiumInstance.FPDFImageObj_LoadJpegFileInline(&requests.FPDFImageObj_LoadJpegFileInline{
+							ImageObject: imageObject,
+							FilePath:    TestDataPath + "/testdata/mona_lisa.jpg",
+							Pages:       []*requests.Page{page, page},
+							Count:       1,
+						})
+						Expect(err).To(MatchError("Count must be 0 or the length of Pages when Pages is given"))
+						Expect(res).To(BeNil())
+					})
+
 					It("returns an error when giving an invalid page", func() {
 						fileData, err := os.ReadFile(TestDataPath + "/testdata/mona_lisa.jpg")
 						Expect(err).To(BeNil())
@@ -976,10 +1090,116 @@ var _ = Describe("fpdf_edit", func() {
 								Index:    0,
 							},
 						},
+						Count:  1,
 						Bitmap: FPDFBitmap_Create.Bitmap,
 					})
 					Expect(err).To(BeNil())
 					Expect(FPDFImageObj_SetBitmap).To(Not(BeNil()))
+				})
+
+				It("allows setting a bitmap to an image object with multiple pages", func() {
+					FPDFBitmap_Create, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{
+						Width:  50,
+						Height: 50,
+						Alpha:  0,
+					})
+					Expect(err).To(BeNil())
+					Expect(FPDFBitmap_Create).To(Not(BeNil()))
+
+					page := &requests.Page{
+						ByIndex: &requests.PageByIndex{
+							Document: doc,
+							Index:    0,
+						},
+					}
+
+					FPDFImageObj_SetBitmap, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Pages:       []*requests.Page{page, page},
+						Bitmap:      FPDFBitmap_Create.Bitmap,
+					})
+					Expect(err).To(BeNil())
+					Expect(FPDFImageObj_SetBitmap).To(Not(BeNil()))
+				})
+
+				It("returns an error when both Page and Pages are given", func() {
+					page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+					FPDFImageObj_SetBitmap, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Page:        page,
+						Pages:       []*requests.Page{page},
+					})
+					Expect(err).To(MatchError("Page and Pages can't both be given"))
+					Expect(FPDFImageObj_SetBitmap).To(BeNil())
+				})
+
+				It("allows setting a bitmap with a different page of the same document by reference", func() {
+					bitmap, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: 50, Height: 50})
+					Expect(err).To(BeNil())
+
+					page1, err := PdfiumInstance.FPDFPage_New(&requests.FPDFPage_New{Document: doc, PageIndex: 1, Width: 100, Height: 100})
+					Expect(err).To(BeNil())
+					page2, err := PdfiumInstance.FPDFPage_New(&requests.FPDFPage_New{Document: doc, PageIndex: 2, Width: 100, Height: 100})
+					Expect(err).To(BeNil())
+
+					res, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Pages:       []*requests.Page{{ByReference: &page1.Page}, {ByReference: &page2.Page}},
+						Bitmap:      bitmap.Bitmap,
+					})
+					Expect(err).To(BeNil())
+					Expect(res).To(Not(BeNil()))
+				})
+
+				It("ignores Count when no pages are given", func() {
+					bitmap, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: 50, Height: 50})
+					Expect(err).To(BeNil())
+
+					res, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Count:       1,
+						Bitmap:      bitmap.Bitmap,
+					})
+					Expect(err).To(BeNil())
+					Expect(res).To(Not(BeNil()))
+				})
+
+				It("returns an error when different pages of the same document are given by index", func() {
+					bitmap, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: 50, Height: 50})
+					Expect(err).To(BeNil())
+
+					_, err = PdfiumInstance.FPDFPage_New(&requests.FPDFPage_New{Document: doc, PageIndex: 1, Width: 100, Height: 100})
+					Expect(err).To(BeNil())
+
+					res, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Pages: []*requests.Page{
+							{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}},
+							{ByIndex: &requests.PageByIndex{Document: doc, Index: 1}},
+						},
+						Bitmap: bitmap.Bitmap,
+					})
+					Expect(err).To(MatchError("Pages of the same document can't be given by index together, use page references (ByReference) instead"))
+					Expect(res).To(BeNil())
+				})
+
+				It("returns an error when Count doesn't match the given pages", func() {
+					page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
+					FPDFImageObj_SetBitmap, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Page:        page,
+						Count:       2,
+					})
+					Expect(err).To(MatchError("Count must be 0 or 1 when Page is given"))
+					Expect(FPDFImageObj_SetBitmap).To(BeNil())
+
+					FPDFImageObj_SetBitmap, err = PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Pages:       []*requests.Page{page, page},
+						Count:       1,
+					})
+					Expect(err).To(MatchError("Count must be 0 or the length of Pages when Pages is given"))
+					Expect(FPDFImageObj_SetBitmap).To(BeNil())
 				})
 
 				It("allows setting a bitmap to an image object and then getting it again", func() {
