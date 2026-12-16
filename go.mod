@@ -15,7 +15,7 @@ require (
 	github.com/tetratelabs/wazero v1.12.0
 	github.com/wago-org/wago v0.1.0-beta.17
 	github.com/wago-org/wasi v0.4.0
-	golang.org/x/text v0.44.0
+	golang.org/x/text v0.45.0
 )
 
 require (
