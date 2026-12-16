@@ -1416,6 +1416,7 @@ func (p *PdfiumImplementation) FPDFFormObj_GetObject(request *requests.FPDFFormO
 
 // imageObjPages builds a nil-terminated C array of pages for the FPDFImageObj_* functions
 // that take a FPDF_PAGE* and a count. Page and Pages are mutually exclusive; Count may be 0 (derived) or must match the number of pages.
+// Count is ignored when no pages are given.
 // The returned pointer is nil when there are no pages.
 func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*requests.Page, count int) (*C.FPDF_PAGE, C.int, error) {
 	if page != nil && len(pages) > 0 {
@@ -1431,8 +1432,6 @@ func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*reque
 		if count != 0 && count != len(pages) {
 			return nil, 0, errors.New("Count must be 0 or the length of Pages when Pages is given")
 		}
-	} else if count != 0 {
-		return nil, 0, errors.New("Count must be 0 when no pages are given")
 	}
 
 	if len(pages) == 0 {
@@ -1440,6 +1439,7 @@ func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*reque
 	}
 
 	handles := make([]C.FPDF_PAGE, len(pages)+1) // The last item stays nil as terminator.
+	loadedPages := make([]*PageHandle, len(pages))
 	for i := range pages {
 		if pages[i] == nil {
 			return nil, 0, errors.New("page can't be nil")
@@ -1450,7 +1450,16 @@ func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*reque
 			return nil, 0, err
 		}
 
+		loadedPages[i] = loadedPage
 		handles[i] = loadedPage.handle
+	}
+
+	// Loading a page by index closes the previously loaded page of that document,
+	// so an earlier page may have been closed while loading a later one.
+	for i := range loadedPages {
+		if p.pageRefs[loadedPages[i].nativeRef] != loadedPages[i] {
+			return nil, 0, errors.New("Pages of the same document can't be given by index together, use page references (ByReference) instead")
+		}
 	}
 
 	return &handles[0], C.int(len(pages)), nil

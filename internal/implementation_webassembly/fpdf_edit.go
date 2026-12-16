@@ -4285,6 +4285,7 @@ func (p *PdfiumImplementation) FPDFTextObj_SetFontSize(request *requests.FPDFTex
 
 // imageObjPages builds a zero-terminated array of pages in guest memory for the FPDFImageObj_*
 // functions that take a FPDF_PAGE* and a count. Page and Pages are mutually exclusive; Count may be 0 (derived) or must match the number of pages.
+// Count is ignored when no pages are given.
 // The returned pointer is 0 when there are no pages. The returned function frees the array.
 func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*requests.Page, count int) (uint64, uint64, func(), error) {
 	noop := func() {}
@@ -4301,8 +4302,6 @@ func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*reque
 		if count != 0 && count != len(pages) {
 			return 0, 0, noop, errors.New("Count must be 0 or the length of Pages when Pages is given")
 		}
-	} else if count != 0 {
-		return 0, 0, noop, errors.New("Count must be 0 when no pages are given")
 	}
 
 	if len(pages) == 0 {
@@ -4310,6 +4309,7 @@ func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*reque
 	}
 
 	handles := make([]uint64, len(pages))
+	loadedPages := make([]*PageHandle, len(pages))
 	for i := range pages {
 		if pages[i] == nil {
 			return 0, 0, noop, errors.New("page can't be nil")
@@ -4320,7 +4320,16 @@ func (p *PdfiumImplementation) imageObjPages(page *requests.Page, pages []*reque
 			return 0, 0, noop, err
 		}
 
+		loadedPages[i] = loadedPage
 		handles[i] = *loadedPage.handle
+	}
+
+	// Loading a page by index closes the previously loaded page of that document,
+	// so an earlier page may have been closed while loading a later one.
+	for i := range loadedPages {
+		if p.pageRefs[loadedPages[i].nativeRef] != loadedPages[i] {
+			return 0, 0, noop, errors.New("Pages of the same document can't be given by index together, use page references (ByReference) instead")
+		}
 	}
 
 	// Malloc zeroes the memory, so the extra last item is the terminator.

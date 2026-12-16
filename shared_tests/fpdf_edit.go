@@ -1113,6 +1113,56 @@ var _ = Describe("fpdf_edit", func() {
 					Expect(FPDFImageObj_SetBitmap).To(BeNil())
 				})
 
+				It("allows setting a bitmap with a different page of the same document by reference", func() {
+					bitmap, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: 50, Height: 50})
+					Expect(err).To(BeNil())
+
+					page1, err := PdfiumInstance.FPDFPage_New(&requests.FPDFPage_New{Document: doc, PageIndex: 1, Width: 100, Height: 100})
+					Expect(err).To(BeNil())
+					page2, err := PdfiumInstance.FPDFPage_New(&requests.FPDFPage_New{Document: doc, PageIndex: 2, Width: 100, Height: 100})
+					Expect(err).To(BeNil())
+
+					res, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Pages:       []*requests.Page{{ByReference: &page1.Page}, {ByReference: &page2.Page}},
+						Bitmap:      bitmap.Bitmap,
+					})
+					Expect(err).To(BeNil())
+					Expect(res).To(Not(BeNil()))
+				})
+
+				It("ignores Count when no pages are given", func() {
+					bitmap, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: 50, Height: 50})
+					Expect(err).To(BeNil())
+
+					res, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Count:       1,
+						Bitmap:      bitmap.Bitmap,
+					})
+					Expect(err).To(BeNil())
+					Expect(res).To(Not(BeNil()))
+				})
+
+				It("returns an error when different pages of the same document are given by index", func() {
+					bitmap, err := PdfiumInstance.FPDFBitmap_Create(&requests.FPDFBitmap_Create{Width: 50, Height: 50})
+					Expect(err).To(BeNil())
+
+					_, err = PdfiumInstance.FPDFPage_New(&requests.FPDFPage_New{Document: doc, PageIndex: 1, Width: 100, Height: 100})
+					Expect(err).To(BeNil())
+
+					res, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
+						ImageObject: imageObject,
+						Pages: []*requests.Page{
+							{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}},
+							{ByIndex: &requests.PageByIndex{Document: doc, Index: 1}},
+						},
+						Bitmap: bitmap.Bitmap,
+					})
+					Expect(err).To(MatchError("Pages of the same document can't be given by index together, use page references (ByReference) instead"))
+					Expect(res).To(BeNil())
+				})
+
 				It("returns an error when Count doesn't match the given pages", func() {
 					page := &requests.Page{ByIndex: &requests.PageByIndex{Document: doc, Index: 0}}
 					FPDFImageObj_SetBitmap, err := PdfiumInstance.FPDFImageObj_SetBitmap(&requests.FPDFImageObj_SetBitmap{
