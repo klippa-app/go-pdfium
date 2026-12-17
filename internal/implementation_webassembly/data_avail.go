@@ -22,6 +22,8 @@ type DataAvailHandle struct {
 	// really be destroyed, see destroyIfUnused.
 	openDocuments    int
 	destroyRequested bool
+	closed           bool
+	closeErr         error
 }
 
 func (p *PdfiumImplementation) registerDataAvail(dataAvail *uint64, fileAvail *uint64, hints *uint64, reader *uint32, dataAvailableCallback func(offset, size uint64) bool, addSegmentCallback func(offset, size uint64)) *DataAvailHandle {

@@ -103,37 +103,44 @@ func (p *PdfiumImplementation) FPDFAvail_Create(request *requests.FPDFAvail_Crea
 //
 // Call it with the lock held.
 func (d *DataAvailHandle) destroyIfUnused(pi *PdfiumImplementation) error {
+	if d.closed {
+		return d.closeErr
+	}
 	if !d.destroyRequested || d.openDocuments > 0 || d.handle == nil {
 		return nil
 	}
+	d.closed = true
 
 	_, err := pi.call("FPDFAvail_Destroy", *d.handle)
-	if err != nil {
-		return err
-	}
-
+	d.closeErr = errors.Join(d.closeErr, err)
 	d.handle = nil
 
-	pi.releaseFileReader(*d.reader)
+	if d.reader != nil {
+		d.closeErr = errors.Join(d.closeErr, pi.releaseFileReader(*d.reader))
+		d.reader = nil
+	}
 
 	// The FX_FILEAVAIL is ours (FX_FILEAVAIL_Create allocated it), the
 	// FPDF_AVAIL is not: FPDFAvail_Destroy above already deleted the object
 	// PDFium allocated for it, so freeing that pointer here as well would be
 	// a double free.
-	pi.Free(*d.fileAvail)
-
-	FileAvailables.Mutex.Lock()
-	delete(FileAvailables.Refs, uint32(*d.fileAvail))
-	FileAvailables.Mutex.Unlock()
+	if d.fileAvail != nil {
+		d.closeErr = errors.Join(d.closeErr, pi.Free(*d.fileAvail))
+		FileAvailables.Mutex.Lock()
+		delete(FileAvailables.Refs, uint32(*d.fileAvail))
+		FileAvailables.Mutex.Unlock()
+		d.fileAvail = nil
+	}
 
 	if d.hints != nil && *d.hints != 0 {
-		pi.Free(*d.hints)
+		d.closeErr = errors.Join(d.closeErr, pi.Free(*d.hints))
 		FileHints.Mutex.Lock()
 		delete(FileHints.Refs, uint32(*d.hints))
 		FileHints.Mutex.Unlock()
 	}
+	d.hints = nil
 
-	return nil
+	return pi.rememberCleanupError(d.closeErr)
 }
 
 // FPDFAvail_Destroy destroys the given document availability provider.

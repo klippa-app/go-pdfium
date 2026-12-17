@@ -32,6 +32,20 @@ type worker struct {
 	Functions map[string]implementation_webassembly.Function
 	Module    api.Module
 	Instance  *implementation_webassembly.PdfiumImplementation
+	closeOnce sync.Once
+	closeErr  error
+}
+
+// close owns both the module and its context. The pool discards destroy errors,
+// so callers which need the result also call this helper directly.
+func (w *worker) close() error {
+	w.closeOnce.Do(func() {
+		defer w.Cancel()
+		if w.Module != nil {
+			w.closeErr = w.Module.Close(goctx.WithoutCancel(w.Context))
+		}
+	})
+	return w.closeErr
 }
 
 type Config struct {
@@ -60,6 +74,25 @@ type pdfiumPool struct {
 	closed         bool
 	lock           *sync.Mutex
 	reuseWorkers   bool
+	closeDone      chan struct{}
+	closeErr       error
+	workerErrMu    sync.Mutex
+	workerErr      error
+	workers        map[*worker]struct{}
+	borrowContext  goctx.Context
+	cancelBorrow   goctx.CancelFunc
+	borrowers      sync.WaitGroup
+}
+
+func (p *pdfiumPool) closeWorker(w *worker) error {
+	err := w.close()
+	p.workerErrMu.Lock()
+	if _, owned := p.workers[w]; owned {
+		delete(p.workers, w)
+		p.workerErr = errors.Join(p.workerErr, err)
+	}
+	p.workerErrMu.Unlock()
+	return err
 }
 
 var poolRefs = map[string]*pdfiumPool{}
@@ -137,32 +170,62 @@ func initWithConfig(config Config) (pdfium.Pool, error) {
 	}
 
 	runtime := wazero.NewRuntimeWithConfig(poolContext, config.RuntimeConfig)
+	return initWithRuntime(config, poolContext, runtime)
+}
 
+// initWithRuntime takes ownership of the runtime, including failure rollback.
+func initWithRuntime(config Config, poolContext goctx.Context, runtime wazero.Runtime) (result pdfium.Pool, err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, runtime.Close(goctx.WithoutCancel(poolContext)))
+		}
+	}()
 	// Import WASI features.
 	if _, err := wasi_snapshot_preview1.Instantiate(poolContext, runtime); err != nil {
-		runtime.Close(poolContext)
 		return nil, fmt.Errorf("could not instantiate webassembly wasi_snapshot_preview1 module: %w", err)
 	}
 
 	compiledModule, err := runtime.CompileModule(poolContext, config.WASM)
 	if err != nil {
-		runtime.Close(poolContext)
 		return nil, fmt.Errorf("could not compile webassembly module: %w", err)
 	}
 
 	// Add basic Emscripten specific methods.
 	if _, err := imports.Instantiate(poolContext, runtime, compiledModule); err != nil {
-		runtime.Close(poolContext)
 		return nil, fmt.Errorf("could not instantiate webassembly emscripten/env module: %w", err)
 	}
 
+	borrowContext, cancelBorrow := goctx.WithCancel(poolContext)
+	newPool := &pdfiumPool{
+		runtime:        runtime,
+		compiledModule: compiledModule,
+		poolRef:        uuid.NewString(),
+		instanceRefs:   map[string]*pdfiumInstance{},
+		lock:           &sync.Mutex{},
+		reuseWorkers:   config.ReuseWorkers,
+		closeDone:      make(chan struct{}),
+		workers:        map[*worker]struct{}{},
+		borrowContext:  borrowContext,
+		cancelBorrow:   cancelBorrow,
+	}
+
 	factory := pool.NewPooledObjectFactory(
-		func(goctx.Context) (any, error) {
+		func(ctx goctx.Context) (object any, err error) {
 			workerCtx, cancel := goctx.WithCancel(poolContext)
 			newWorker := &worker{
 				Context: workerCtx,
 				Cancel:  cancel,
 			}
+			newPool.workerErrMu.Lock()
+			newPool.workers[newWorker] = struct{}{}
+			newPool.workerErrMu.Unlock()
+			stopCancel := goctx.AfterFunc(ctx, cancel)
+			defer stopCancel()
+			defer func() {
+				if err != nil {
+					err = errors.Join(err, newPool.closeWorker(newWorker))
+				}
+			}()
 
 			moduleConfig := wazero.NewModuleConfig().
 				WithStartFunctions("_initialize").
@@ -173,11 +236,10 @@ func initWithConfig(config Config) (pdfium.Pool, error) {
 				WithName("")
 
 			mod, err := runtime.InstantiateModule(newWorker.Context, compiledModule, moduleConfig)
+			newWorker.Module = mod
 			if err != nil {
 				return nil, fmt.Errorf("could not instantiate webassembly module: %w", err)
 			}
-
-			newWorker.Module = mod
 
 			module := imports.NewModule(mod)
 			malloc := module.ExportedFunction("malloc")
@@ -195,9 +257,19 @@ func initWithConfig(config Config) (pdfium.Pool, error) {
 				"free":   free,
 			}
 
-			_, err = mod.ExportedFunction("FPDF_InitLibrary").Call(newWorker.Context)
+			initLibrary := mod.ExportedFunction("FPDF_InitLibrary")
+			if initLibrary == nil {
+				return nil, errors.New("could not find FPDF_InitLibrary in exported methods")
+			}
+			_, err = initLibrary.Call(newWorker.Context)
 			if err != nil {
 				return nil, fmt.Errorf("could not call FPDF_InitLibrary: %w", err)
+			}
+			if !stopCancel() {
+				return nil, ctx.Err()
+			}
+			if err := newWorker.Context.Err(); err != nil {
+				return nil, err
 			}
 
 			newWorker.Instance = implementation_webassembly.GetInstance(newWorker.Context, newWorker.Functions, module)
@@ -205,17 +277,12 @@ func initWithConfig(config Config) (pdfium.Pool, error) {
 			return newWorker, nil
 		}, func(ctx goctx.Context, object *pool.PooledObject) error {
 			worker := object.Object.(*worker)
-			err := worker.Module.Close(worker.Context)
-			if err != nil {
-				return err
-			}
-
-			worker = nil
-			return err
+			return newPool.closeWorker(worker)
 		}, func(ctx goctx.Context, object *pool.PooledObject) bool {
 			worker := object.Object.(*worker)
-			// @todo: how do to alive check?
-			// @todo: do we need to do an alive check?
+			if worker.Context.Err() != nil || worker.Module.IsClosed() {
+				return false
+			}
 
 			pong, err := worker.Instance.Ping()
 			if err != nil {
@@ -240,23 +307,11 @@ func initWithConfig(config Config) (pdfium.Pool, error) {
 		TestOnCreate:       true,
 	}
 
+	newPool.workerPool = p
 	p.PreparePool(goctx.Background())
 
 	multiThreadedMutex.Lock()
 	defer multiThreadedMutex.Unlock()
-
-	poolRef := uuid.New()
-
-	// Create a new PDFium pool.
-	newPool := &pdfiumPool{
-		runtime:        runtime,
-		compiledModule: compiledModule,
-		poolRef:        poolRef.String(),
-		instanceRefs:   map[string]*pdfiumInstance{},
-		lock:           &sync.Mutex{},
-		workerPool:     p,
-		reuseWorkers:   config.ReuseWorkers,
-	}
 
 	poolRefs[newPool.poolRef] = newPool
 
@@ -277,19 +332,35 @@ func (p *pdfiumPool) GetInstanceWithContext(ctx goctx.Context) (pdfium.Pdfium, e
 		p.lock.Unlock()
 		return nil, errors.New("pool is closed")
 	}
-
+	p.borrowers.Add(1)
 	p.lock.Unlock()
+	defer p.borrowers.Done()
+	borrowCtx, cancel := goctx.WithCancel(ctx)
+	stopCancel := goctx.AfterFunc(p.borrowContext, cancel)
+	defer stopCancel()
+	defer cancel()
 
-	workerObject, err := p.workerPool.BorrowObject(ctx)
+	workerObject, err := p.workerPool.BorrowObject(borrowCtx)
 	if err != nil {
 		return nil, err
 	}
 
 	p.lock.Lock()
+	if p.closed || borrowCtx.Err() != nil {
+		p.lock.Unlock()
+		w := workerObject.(*worker)
+		return nil, errors.Join(errors.New("pool closed or borrow canceled"), borrowCtx.Err(), p.closeWorker(w), p.workerPool.InvalidateObject(goctx.Background(), w))
+	}
 	defer p.lock.Unlock()
+	w := workerObject.(*worker)
+	if p.reuseWorkers {
+		// A lease's Go handles become terminal at Close. The healthy WASM
+		// module remains initialized; only the per-lease handle tables change.
+		w.Instance = implementation_webassembly.GetInstance(w.Context, w.Functions, imports.NewModule(w.Module))
+	}
 
 	newInstance := &pdfiumInstance{
-		worker: workerObject.(*worker),
+		worker: w,
 		lock:   &sync.Mutex{},
 	}
 
@@ -305,8 +376,10 @@ func (p *pdfiumPool) Close() (err error) {
 	p.lock.Lock()
 
 	if p.closed {
+		done := p.closeDone
 		p.lock.Unlock()
-		return errors.New("pool is already closed")
+		<-done
+		return p.closeErr
 	}
 
 	// Once we mark the pool as closed, the user can't do anything to change
@@ -316,103 +389,131 @@ func (p *pdfiumPool) Close() (err error) {
 
 	defer func() {
 		if panicError := recover(); panicError != nil {
-			err = fmt.Errorf("panic occurred in %s: %v", "Close", panicError)
+			err = errors.Join(err, fmt.Errorf("panic occurred in %s: %v", "Close", panicError))
 		}
+		p.closeErr = err
+		close(p.closeDone)
 	}()
 
+	// Close admissions before waiting: commons-pool's own wakeup can race a
+	// borrower which has checked its state but has not started waiting yet.
+	p.cancelBorrow()
+	p.workerPool.Close(goctx.Background())
+	p.borrowers.Wait()
+	p.lock.Lock()
+	instances := make([]*pdfiumInstance, 0, len(p.instanceRefs))
+	for _, instance := range p.instanceRefs {
+		instances = append(instances, instance)
+	}
+	p.lock.Unlock()
+
 	// Close all instances
-	for i := range p.instanceRefs {
-		p.instanceRefs[i].Close()
+	for _, instance := range instances {
+		err = errors.Join(err, instance.Close())
 	}
 
 	multiThreadedMutex.Lock()
 	delete(poolRefs, p.poolRef)
 	multiThreadedMutex.Unlock()
 
-	// Close the underlying pool and destroy workers.
-	p.workerPool.Close(goctx.Background())
+	// Any worker left after a pool state failure remains our responsibility.
+	p.workerErrMu.Lock()
+	workers := make([]*worker, 0, len(p.workers))
+	for w := range p.workers {
+		workers = append(workers, w)
+	}
+	p.workerErrMu.Unlock()
+	for _, w := range workers {
+		err = errors.Join(err, p.closeWorker(w))
+	}
 
-	p.runtime.Close(goctx.Background())
+	err = errors.Join(err, p.runtime.Close(goctx.Background()))
+	p.workerErrMu.Lock()
+	err = errors.Join(err, p.workerErr)
+	p.workerErrMu.Unlock()
 
-	return nil
+	return err
 }
 
 type pdfiumInstance struct {
 	worker      *worker
 	pool        *pdfiumPool
 	instanceRef string
-	// closed is atomic because Kill deliberately does not take the instance
-	// lock (a stuck call may hold it) while the generated methods read it.
-	closed atomic.Bool
-	lock   *sync.Mutex
+	// Generated methods read closed while terminal operations update it.
+	closed     atomic.Bool
+	lock       *sync.Mutex
+	closeErr   error
+	terminalMu sync.Mutex
+	finished   bool
+	killed     bool
 }
 
-// Close will close the instance and will clean up the underlying PDFium resources
-// by calling i.worker.plugin.Close().
+// Close releases the instance's PDFium resources and its worker lease.
 func (i *pdfiumInstance) Close() (err error) {
-	i.lock.Lock()
+	return i.close(false)
+}
 
-	if i.closed.Load() {
-		i.lock.Unlock()
-		return errors.New("instance is already closed")
+func (i *pdfiumInstance) close(killed bool) (err error) {
+	i.lock.Lock()
+	defer i.lock.Unlock()
+
+	if i.finished {
+		return i.closeErr
 	}
+	i.closed.Store(true)
 
 	defer func() {
 		if panicError := recover(); panicError != nil {
-			err = fmt.Errorf("panic occurred in %s: %v", "Close", panicError)
+			err = errors.Join(err, fmt.Errorf("panic occurred in %s: %v", "Close", panicError))
 		}
+		i.closeErr = err
 	}()
 
 	defer func() {
-		if i.pool.reuseWorkers {
-			i.pool.workerPool.ReturnObject(goctx.Background(), i.worker)
+		if panicError := recover(); panicError != nil {
+			err = errors.Join(err, fmt.Errorf("panic occurred in %s: %v", "Close", panicError))
+		}
+		i.terminalMu.Lock()
+		defer i.terminalMu.Unlock()
+		defer func() { i.finished = true }()
+		if i.pool.reuseWorkers && !i.killed && err == nil && i.worker.Context.Err() == nil && !i.worker.Module.IsClosed() {
+			err = errors.Join(err, i.pool.workerPool.ReturnObject(goctx.Background(), i.worker))
+			if err != nil {
+				err = errors.Join(err, i.pool.closeWorker(i.worker), i.pool.workerPool.InvalidateObject(goctx.Background(), i.worker))
+			} else if i.worker.Module.IsClosed() {
+				err = errors.Join(err, i.pool.closeWorker(i.worker))
+			}
 		} else {
-			i.pool.workerPool.InvalidateObject(goctx.Background(), i.worker)
+			err = errors.Join(err, i.pool.closeWorker(i.worker), i.pool.workerPool.InvalidateObject(goctx.Background(), i.worker))
 		}
 
-		i.worker = nil
 		i.pool.lock.Lock()
 		delete(i.pool.instanceRefs, i.instanceRef)
 		i.pool.lock.Unlock()
-		i.pool = nil
-		i.closed.Store(true)
-		i.lock.Unlock()
 	}()
 
+	if killed {
+		return nil
+	}
 	return i.worker.Instance.Close()
 }
 
-// Kill will kill the actual subprocess and return the worker to the pool
-// so that the pool system can re-create the process.
+// Kill cancels the worker and invalidates its lease.
 func (i *pdfiumInstance) Kill() (err error) {
-	// Kill should not be protected by a lock, since Kill is a last-effort
-	// to "recover" a broken process.
-	if i.closed.Load() {
-		return errors.New("instance is already closed")
-	}
-
-	defer func() {
-		if panicError := recover(); panicError != nil {
-			err = fmt.Errorf("panic occurred in %s: %v", "Close", panicError)
-		}
-	}()
-
 	// Cancel the worker context to interrupt any in-flight WASM execution.
 	// For this to take effect, the caller must enable WithCloseOnContextDone
 	// on the RuntimeConfig passed to Init.
-	i.worker.Cancel()
-
-	i.pool.lock.Lock()
-	delete(i.pool.instanceRefs, i.instanceRef)
-	i.pool.lock.Unlock()
-
-	// Invalidate will close the module.
-	err = i.pool.workerPool.InvalidateObject(goctx.Background(), i.worker)
-
-	i.pool = nil
-	i.closed.Store(true)
-
-	return err
+	// The terminal mutex prevents an old instance from killing a worker after
+	// Close has returned it to another borrower. Cancel before waiting for Close.
+	i.terminalMu.Lock()
+	if !i.finished {
+		i.killed = true
+		i.closed.Store(true)
+		i.worker.Cancel()
+		err = i.worker.close()
+	}
+	i.terminalMu.Unlock()
+	return errors.Join(err, i.close(true))
 }
 
 func (i *pdfiumInstance) GetImplementation() any {

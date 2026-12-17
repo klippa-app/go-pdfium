@@ -105,11 +105,10 @@ func (p *PdfiumImplementation) FPDF_CloseDocument(request *requests.FPDF_CloseDo
 	}
 
 	err = nativeDocument.Close(p)
+	delete(p.documentRefs, nativeDocument.nativeRef)
 	if err != nil {
 		return nil, err
 	}
-
-	delete(p.documentRefs, nativeDocument.nativeRef)
 
 	return &responses.FPDF_CloseDocument{}, nil
 }
@@ -189,15 +188,21 @@ func (p *PdfiumImplementation) FPDF_ClosePage(request *requests.FPDF_ClosePage) 
 		return nil, err
 	}
 
-	pageRef.Close(p)
+	closeErr := pageRef.Close(p)
 	delete(p.pageRefs, request.Page)
 
 	// Remove page reference from document.
 	documentHandle, err := p.getDocumentHandle(pageRef.documentRef)
 	if err != nil {
-		return nil, err
+		return nil, errors.Join(closeErr, err)
 	}
 	delete(documentHandle.pageRefs, request.Page)
+	if documentHandle.currentPage == pageRef {
+		documentHandle.currentPage = nil
+	}
+	if closeErr != nil {
+		return nil, closeErr
+	}
 
 	return &responses.FPDF_ClosePage{}, nil
 }
