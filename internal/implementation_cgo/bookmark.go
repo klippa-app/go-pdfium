@@ -100,15 +100,13 @@ func (p *PdfiumImplementation) getBookMarkChildren(documentHandle *DocumentHandl
 		}
 
 		action := C.FPDFBookmark_GetAction(bookmarkHandle.handle)
-		if action == nil {
-			actionHandle := p.registerAction(action)
-			actionInfo, err := p.getActionInfo(actionHandle, documentHandle)
-			if err != nil {
-				return nil, err
-			}
-
-			respBookmark.ActionInfo = actionInfo
+		actionHandle := p.registerAction(action)
+		actionInfo, err := p.getActionInfo(actionHandle, documentHandle)
+		if err != nil {
+			return nil, err
 		}
+
+		respBookmark.ActionInfo = actionInfo
 
 		dest := C.FPDFBookmark_GetDest(documentHandle.handle, bookmarkHandle.handle)
 		if dest != nil {

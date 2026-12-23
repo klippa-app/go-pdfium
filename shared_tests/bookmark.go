@@ -131,4 +131,69 @@ var _ = Describe("bookmarks", func() {
 			})
 		})
 	})
+
+	Context("a PDF file with bookmarks that have an action", func() {
+		var doc references.FPDF_DOCUMENT
+
+		BeforeEach(func() {
+			pdfData, err := os.ReadFile(TestDataPath + "/testdata/bookmarks_action.pdf")
+			Expect(err).To(BeNil())
+
+			newDoc, err := PdfiumInstance.FPDF_LoadMemDocument(&requests.FPDF_LoadMemDocument{
+				Data: &pdfData,
+			})
+			Expect(err).To(BeNil())
+
+			doc = newDoc.Document
+		})
+
+		AfterEach(func() {
+			FPDF_CloseDocument, err := PdfiumInstance.FPDF_CloseDocument(&requests.FPDF_CloseDocument{
+				Document: doc,
+			})
+			Expect(err).To(BeNil())
+			Expect(FPDF_CloseDocument).To(Not(BeNil()))
+		})
+
+		When("GetBookmarks is called", func() {
+			It("returns the action of every bookmark", func() {
+				bookmarks, err := PdfiumInstance.GetBookmarks(&requests.GetBookmarks{
+					Document: doc,
+				})
+				Expect(err).To(BeNil())
+				Expect(bookmarks).To(Not(BeNil()))
+				Expect(bookmarks.Bookmarks).To(HaveLen(3))
+
+				Expect(bookmarks.Bookmarks[0].Title).To(Equal("Website"))
+				Expect(bookmarks.Bookmarks[0].ActionInfo).To(PointTo(MatchAllFields(Fields{
+					"Reference": Not(BeNil()),
+					"Type":      Equal(enums.FPDF_ACTION_ACTION_URI),
+					"DestInfo":  BeNil(),
+					"FilePath":  BeNil(),
+					"URIPath":   PointTo(Equal("https://example.com/page.html")),
+				})))
+
+				Expect(bookmarks.Bookmarks[1].Title).To(Equal("Other file"))
+				Expect(bookmarks.Bookmarks[1].ActionInfo).To(PointTo(MatchAllFields(Fields{
+					"Reference": Not(BeNil()),
+					"Type":      Equal(enums.FPDF_ACTION_ACTION_LAUNCH),
+					"DestInfo":  BeNil(),
+					"FilePath":  PointTo(Equal("test.pdf")),
+					"URIPath":   BeNil(),
+				})))
+
+				Expect(bookmarks.Bookmarks[2].Title).To(Equal("First page"))
+				Expect(bookmarks.Bookmarks[2].ActionInfo).To(PointTo(MatchAllFields(Fields{
+					"Reference": Not(BeNil()),
+					"Type":      Equal(enums.FPDF_ACTION_ACTION_GOTO),
+					"DestInfo": PointTo(MatchAllFields(Fields{
+						"Reference": Not(BeNil()),
+						"PageIndex": Equal(0),
+					})),
+					"FilePath": BeNil(),
+					"URIPath":  BeNil(),
+				})))
+			})
+		})
+	})
 })
